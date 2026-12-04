@@ -8,7 +8,8 @@ import Image from 'next/image'
 import { createGuestOrderWithRisk, prepareGuestCheckout, quoteDeliveryZones } from '@/lib/orders/actions'
 import { saveCheckoutRecoveryDraft } from '@/lib/commerce/checkout-recovery-actions'
 import { isValidBangladeshMobile, normalizePhone } from '@/lib/orders/phone'
-import { getDeliveryZoneForDivision, DIVISIONS } from '@/lib/orders/locations'
+import { getDeliveryZoneForAddress, DIVISIONS } from '@/lib/orders/locations'
+import { ENABLE_DIVISION_FIELD } from '@/config/features'
 import { getAnalyticsConsent, trackClientEvent } from '@/lib/analytics/client'
 import type { DeliveryZonesQuote, OrderSuccessSummary } from '@/lib/orders/schema'
 import { SearchSelect } from '@/components/order/search-select'
@@ -127,8 +128,8 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
     return () => window.clearTimeout(timer)
   }, [checkoutRequestId, recoveryToken, productId, variantId, quantity, form, recoveryConsent])
 
-  const selectedDeliveryCharge = quote && form.division
-    ? getDeliveryZoneForDivision(form.division) === 'dhaka' ? quote.dhakaCharge : quote.outsideDhakaCharge
+  const selectedDeliveryCharge = quote
+    ? getDeliveryZoneForAddress(ENABLE_DIVISION_FIELD ? form.division : null, form.address) === 'dhaka' ? quote.dhakaCharge : quote.outsideDhakaCharge
     : null
   const displayedTotal = quote && selectedDeliveryCharge !== null ? quote.subtotal + selectedDeliveryCharge : null
   const phoneIsValid = Boolean(form.phone.trim() && isValidBangladeshMobile(form.phone))
@@ -141,7 +142,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
   }
 
   function focusInvalid(errors: Record<string, string>) {
-    const next = ['fullName', 'phone', 'division', 'address'].find((field) => errors[field])
+    const next = (ENABLE_DIVISION_FIELD ? ['fullName', 'phone', 'division', 'address'] : ['fullName', 'phone', 'address']).find((field) => errors[field])
     if (!next) return
     const target = next === 'fullName' ? nameRef.current
       : next === 'phone' ? phoneRef.current
@@ -155,7 +156,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
     const errors: Record<string, string> = {}
     if (form.fullName.trim().length < 2) errors.fullName = 'আপনার নাম অন্তত ২ অক্ষরে লিখুন।'
     if (!isValidBangladeshMobile(form.phone)) errors.phone = 'সঠিক ১১ সংখ্যার মোবাইল নম্বর দিন।'
-    if (!form.division) errors.division = 'ডেলিভারির বিভাগ নির্বাচন করুন।'
+    if (ENABLE_DIVISION_FIELD && !form.division) errors.division = 'ডেলিভারির বিভাগ নির্বাচন করুন।'
     if (form.address.trim().length < 8) errors.address = 'বাড়ি/রোড, এলাকা/থানা, জেলা ও কাছের পরিচিত স্থানসহ ঠিকানা লিখুন।'
     setFieldErrors(errors)
     if (Object.keys(errors).length) {
@@ -191,7 +192,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
       trackClientEvent({ eventName: 'begin_checkout', commerce })
       trackClientEvent({
         eventName: 'add_shipping_info',
-        commerce: { ...commerce, shipping_tier: getDeliveryZoneForDivision(form.division) },
+        commerce: { ...commerce, shipping_tier: getDeliveryZoneForAddress(ENABLE_DIVISION_FIELD ? form.division : null, form.address) },
       })
       funnelEventsSent.current = true
     }
@@ -202,7 +203,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
       result = await createGuestOrderWithRisk({
         fullName: form.fullName.trim(),
         phone: normalizePhone(form.phone),
-        division: form.division,
+        division: ENABLE_DIVISION_FIELD ? form.division : null,
         address: form.address.trim(),
         email: '',
         productId,
@@ -261,7 +262,6 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
     : quoteLoading ? 'পণ্যের মূল্য যাচাই হচ্ছে…'
     : quoteError ? 'মূল্য দেখা যাচ্ছে না — আবার চেষ্টা করুন'
     : !quote ? 'মোট মূল্য প্রস্তুত নয়'
-    : !form.division ? 'ডেলিভারির বিভাগ নির্বাচন করুন'
     : !quote.available ? 'এই ভ্যারিয়েন্টটি স্টকে নেই'
     : null
 
@@ -270,7 +270,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
       <section className="min-w-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-6">
         <div className="flex items-start gap-3">
           <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600"><PackageCheck className="h-5 w-5" aria-hidden="true" /></span>
-          <div className="min-w-0"><h1 className="text-xl font-black tracking-tight text-slate-950 sm:text-2xl">অর্ডার কনফার্ম করুন</h1><p className="mt-1 text-sm leading-5 text-slate-600">শুধু ৪টি তথ্য দিন। ক্যাশ অন ডেলিভারি।</p></div>
+          <div className="min-w-0"><h1 className="text-xl font-black tracking-tight text-slate-950 sm:text-2xl">অর্ডার কনফার্ম করুন</h1><p className="mt-1 text-sm leading-5 text-slate-600">শুধু ৩টি তথ্য দিন। ক্যাশ অন ডেলিভারি।</p></div>
         </div>
 
         {message && <div role="alert" className="mt-4 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-3 text-sm font-semibold leading-6 text-rose-700">{message}</div>}
@@ -289,9 +289,9 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
             </span>
             {fieldErrors.phone && <span id="product-phone-error" className="mt-1 block text-xs font-bold text-rose-600">{fieldErrors.phone}</span>}
           </label>
-          <SearchSelect label="বিভাগ" id="product-checkout-division" value={form.division} options={DIVISIONS} placeholder="বিভাগ নির্বাচন করুন" autoComplete="address-level1" error={fieldErrors.division} onChange={(value) => update('division', value)} />
+          {ENABLE_DIVISION_FIELD && <SearchSelect label="বিভাগ" id="product-checkout-division" value={form.division} options={DIVISIONS} placeholder="বিভাগ নির্বাচন করুন" autoComplete="address-level1" error={fieldErrors.division} onChange={(value) => update('division', value)} />}
           <label className="block min-w-0 sm:col-span-2" htmlFor="product-checkout-address">
-            <span className="text-sm font-bold text-slate-800">ডেলিভারি ঠিকানা</span>
+            <span className="text-sm font-bold text-slate-800">সম্পূর্ণ ঠিকানা</span>
             <textarea ref={addressRef} id="product-checkout-address" name="address" required value={form.address} onChange={(event) => update('address', event.target.value)} rows={3} autoComplete="street-address" aria-invalid={Boolean(fieldErrors.address)} aria-describedby={fieldErrors.address ? 'product-address-error' : undefined} className={'mt-1.5 w-full resize-y rounded-xl border bg-white px-3.5 py-3 text-sm outline-none focus:border-orange-500 focus:ring-4 focus:ring-orange-100 ' + (fieldErrors.address ? 'border-rose-400' : 'border-slate-200')} placeholder="বাড়ি/রোড, এলাকা/থানা, জেলা ও কাছের পরিচিত স্থান লিখুন" />
             {fieldErrors.address && <span id="product-address-error" className="mt-1 block text-xs font-bold text-rose-600">{fieldErrors.address}</span>}
           </label>
@@ -330,7 +330,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
         <dl className="mt-4 space-y-3 text-sm">
           <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">পণ্যের মূল্য</dt><dd className="shrink-0 font-bold text-slate-900">{quote ? money(quote.subtotal) : '—'}</dd></div>
           {quote && quote.discountTotal > 0 && <div className="flex items-center justify-between gap-3 text-emerald-700"><dt>আপনার সাশ্রয়</dt><dd className="shrink-0 font-semibold">{money(quote.discountTotal)}</dd></div>}
-          <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">ডেলিভারি চার্জ</dt><dd className="shrink-0 font-bold text-slate-900">{selectedDeliveryCharge === null ? 'বিভাগ নির্বাচন করুন' : money(selectedDeliveryCharge)}</dd></div>
+          <div className="flex items-center justify-between gap-3"><dt className="text-slate-600">ডেলিভারি চার্জ</dt><dd className="shrink-0 font-bold text-slate-900">{selectedDeliveryCharge === null ? '—' : money(selectedDeliveryCharge)}</dd></div>
           <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3"><dt className="font-black text-slate-950">সর্বমোট</dt><dd className="shrink-0 text-lg font-black text-emerald-800">{displayedTotal === null ? '—' : money(displayedTotal)}</dd></div>
         </dl>
         {quoteLoading && <p className="mt-3 text-xs text-slate-500">সঠিক মূল্য যাচাই হচ্ছে…</p>}
@@ -338,7 +338,7 @@ export function CheckoutFlow({ productId, variantId, initialQuantity = 1, initia
       </aside>
 
       <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/98 px-3 pt-2.5 pb-[calc(.75rem+env(safe-area-inset-bottom))] shadow-[0_-8px_24px_-18px_rgba(15,23,42,.35)] backdrop-blur lg:static lg:col-span-2 lg:border-0 lg:bg-transparent lg:p-0 lg:shadow-none lg:backdrop-blur-0">
-        <button type="submit" disabled={busy || quoteLoading || !quote || !form.division || !quote.available || Boolean(quoteError)} className="mx-auto flex min-h-12 w-full max-w-6xl items-center justify-center gap-2 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-black text-slate-950 shadow-md transition hover:brightness-95 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none">
+        <button type="submit" disabled={busy || quoteLoading || !quote || !quote.available || Boolean(quoteError)} className="mx-auto flex min-h-12 w-full max-w-6xl items-center justify-center gap-2 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-black text-slate-950 shadow-md transition hover:brightness-95 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:text-slate-600 disabled:shadow-none">
           {busy && <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />}
           {busy ? 'অর্ডার হচ্ছে...' : 'অর্ডার কনফার্ম করুন'}
         </button>

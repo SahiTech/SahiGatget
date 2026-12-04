@@ -10,6 +10,8 @@ import { getAnalyticsConsent, trackClientEvent } from '@/lib/analytics/client'
 import type { OrderSuccessSummary } from '@/lib/orders/schema'
 import { formatPrice } from '@/lib/services/storefront-utils'
 import { isValidBangladeshMobile, normalizePhone } from '@/lib/orders/phone'
+import { getDeliveryZoneForAddress } from '@/lib/orders/locations'
+import { ENABLE_DIVISION_FIELD } from '@/config/features'
 
 type CartSummary = { itemCount: number; subtotal: number; deliveryCharges: { dhakaCharge: number; outsideDhakaCharge: number } }
 type FormState = { fullName: string; phone: string; division: string; district: string; area: string; address: string }
@@ -99,14 +101,14 @@ export function CartCheckoutFlow({ cart }: { cart: CartSummary }) {
 
   async function requestQuote() {
     if (busy || !cart.itemCount) return
-    if (!form.division || !form.district || !form.area.trim() || !form.address.trim()) { setMessage('Please complete your delivery details.'); return }
+    if (form.address.trim().length < 8 || (ENABLE_DIVISION_FIELD && (!form.division || !form.district || !form.area.trim()))) { setMessage('Please enter your complete delivery address.'); return }
     setBusy(true); setMessage('')
-    const result = await quoteCartOrder({ checkoutRequestId, phone: form.phone, division: form.division })
+    const result = await quoteCartOrder({ checkoutRequestId, phone: form.phone, division: ENABLE_DIVISION_FIELD ? form.division : null, address: form.address })
     setBusy(false)
     if (!result.ok) { setMessage(result.message); return }
     setQuote(result.data)
     trackClientEvent({ eventName: 'begin_checkout', commerce: { currency: 'BDT', value: result.data.subtotal, item_count: result.data.items.length, items: result.data.items.map((item) => ({ item_id: item.sku, item_name: item.name, price: item.unitPrice, quantity: item.quantity })) } })
-    trackClientEvent({ eventName: 'add_shipping_info', commerce: { currency: 'BDT', shipping_tier: form.division, value: result.data.subtotal, item_count: result.data.items.length, items: result.data.items.map((item) => ({ item_id: item.sku, item_name: item.name, price: item.unitPrice, quantity: item.quantity })) } })
+    trackClientEvent({ eventName: 'add_shipping_info', commerce: { currency: 'BDT', shipping_tier: getDeliveryZoneForAddress(ENABLE_DIVISION_FIELD ? form.division : null, form.address), value: result.data.subtotal, item_count: result.data.items.length, items: result.data.items.map((item) => ({ item_id: item.sku, item_name: item.name, price: item.unitPrice, quantity: item.quantity })) } })
     setStep('review')
   }
 
@@ -135,7 +137,7 @@ export function CartCheckoutFlow({ cart }: { cart: CartSummary }) {
   return <form onSubmit={submitOrder} className="mx-auto grid max-w-6xl gap-5 pb-[calc(7.5rem+env(safe-area-inset-bottom))] lg:grid-cols-[minmax(0,1fr)_19rem] lg:items-start">
     <section className="min-w-0 bg-white sm:rounded-2xl sm:border sm:border-slate-200 sm:p-6 sm:shadow-sm">
       <div className="px-0.5 pb-4">
-        <div className="flex items-center gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600"><PackageCheck className="h-4 w-4" /></span><div><p className="text-[10px] font-black uppercase tracking-[0.16em] text-orange-600">SahiGadget checkout</p><h1 className="text-xl font-black text-slate-950 sm:text-2xl">{step === 'contact' ? 'Complete your order' : step === 'delivery' ? 'Where should we deliver?' : 'Review your order'}</h1><p className="mt-1 text-xs text-slate-500">{step === 'contact' ? 'No account needed. Just a few details.' : step === 'delivery' ? 'Choose your location so we can calculate delivery correctly.' : 'Everything looks good? Confirm when ready.'}</p></div></div>
+        <div className="flex items-center gap-3"><span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-orange-50 text-orange-600"><PackageCheck className="h-4 w-4" /></span><div><p className="text-[10px] font-black uppercase tracking-[0.16em] text-orange-600">SahiGadget checkout</p><h1 className="text-xl font-black text-slate-950 sm:text-2xl">{step === 'contact' ? 'Complete your order' : step === 'delivery' ? 'Where should we deliver?' : 'Review your order'}</h1><p className="mt-1 text-xs text-slate-500">{step === 'contact' ? 'No account needed. Just a few details.' : step === 'delivery' ? (ENABLE_DIVISION_FIELD ? 'Choose your location so we can calculate delivery correctly.' : 'Enter your complete address so we can calculate delivery.') : 'Everything looks good? Confirm when ready.'}</p></div></div>
         <div className="mt-4"><Progress step={step} /></div>
       </div>
       {message && <div role="alert" className="mx-0.5 mb-3 rounded-xl bg-rose-50 px-3.5 py-2.5 text-xs font-semibold leading-5 text-rose-700">{message}</div>}
@@ -157,20 +159,20 @@ export function CartCheckoutFlow({ cart }: { cart: CartSummary }) {
 
       {step === 'delivery' && <div className="space-y-4 px-0.5 pb-24">
         <button type="button" onClick={() => setStep('contact')} className="inline-flex items-center gap-1 text-xs font-bold text-slate-500"><ArrowLeft className="h-3.5 w-3.5" /> Edit contact</button>
-        <div className="grid gap-3 sm:grid-cols-2">
+        {ENABLE_DIVISION_FIELD ? <div className="grid gap-3 sm:grid-cols-2">
           <SearchSelect label="Division" value={form.division} options={[...DIVISIONS]} placeholder="Select division" onChange={(v)=>{update('division',v);update('district','');update('area','')}} />
           <SearchSelect label="District" value={form.district} options={DISTRICTS_BY_DIVISION[form.division]??[]} placeholder="Select district" disabled={!form.division} onChange={(v)=>{update('district',v);update('area','')}} />
           <label className="text-xs font-black text-slate-800">Area / Upazila<input value={form.area} onChange={(e)=>update('area',e.target.value)} disabled={!form.district} placeholder={form.district?'Area / thana':'Select district first'} className="mt-1.5 h-12 w-full rounded-xl border border-slate-200 px-3.5 text-sm font-normal outline-none focus:border-orange-500 disabled:bg-slate-50 disabled:text-slate-400" /></label>
-          <label className="text-xs font-black text-slate-800 sm:col-span-2">Full delivery address<textarea value={form.address} onChange={(e)=>update('address',e.target.value)} rows={2} placeholder="House, road, landmark or village" className="mt-1.5 w-full resize-none rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-orange-500" /></label>
-        </div>
-        <div className="rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] text-slate-500">Your delivery charge is calculated from your selected location.</div>
+          <label className="text-xs font-black text-slate-800 sm:col-span-2">Full delivery address<textarea required value={form.address} onChange={(e)=>update('address',e.target.value)} rows={2} placeholder="House, road, area, district and nearby landmark" className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 px-3.5 py-2.5 text-sm outline-none focus:border-orange-500" /></label>
+        </div> : <label className="block text-xs font-black text-slate-800">Full delivery address<textarea required minLength={8} maxLength={500} autoComplete="street-address" value={form.address} onChange={(e)=>update('address',e.target.value)} rows={4} placeholder="House, road, area, district and nearby landmark" className="mt-1.5 w-full resize-y rounded-xl border border-slate-200 px-3.5 py-3 text-sm font-normal outline-none focus:border-orange-500" /></label>}
+        <div className="rounded-xl bg-slate-50 px-3 py-2.5 text-[11px] text-slate-500">Your delivery charge is calculated from the delivery address.</div>
         <div className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/98 px-3 pt-2.5 pb-[calc(.625rem+env(safe-area-inset-bottom))] shadow-[0_-8px_24px_-18px_rgba(15,23,42,.35)] backdrop-blur sm:static sm:border-0 sm:bg-transparent sm:p-0 sm:shadow-none"><button type="button" disabled={busy} onClick={requestQuote} className="mx-auto flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-[var(--brand-orange)] px-5 text-sm font-black text-slate-950 shadow-md disabled:opacity-60">{busy ? <><LoaderCircle className="h-4 w-4 animate-spin" /> Reviewing order...</> : <>Review order →</>}</button></div>
       </div>}
 
       {step === 'review' && <div className="px-0.5 pb-[calc(7.5rem+env(safe-area-inset-bottom))]">
         <button type="button" disabled={busy} onClick={() => setStep('delivery')} className="mb-3 inline-flex items-center gap-1 text-xs font-bold text-slate-500"><ArrowLeft className="h-3.5 w-3.5" /> Edit delivery</button>
         <div className="divide-y divide-slate-100 rounded-xl border border-slate-200">
-          <div className="p-3.5"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Delivery</p><p className="mt-1 text-xs font-bold text-slate-800">{form.fullName} · {form.phone}</p><p className="text-xs text-slate-500">{[form.area, form.district, form.division].filter(Boolean).join(', ')}</p><p className="break-words text-xs leading-5 text-slate-600">{form.address}</p></div>
+          <div className="p-3.5"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Delivery</p><p className="mt-1 text-xs font-bold text-slate-800">{form.fullName} · {form.phone}</p>{ENABLE_DIVISION_FIELD && <p className="text-xs text-slate-500">{[form.area, form.district, form.division].filter(Boolean).join(', ')}</p>}<p className="break-words text-xs leading-5 text-slate-600">{form.address}</p></div>
           <div className="p-3.5"><p className="text-[10px] font-black uppercase tracking-wide text-slate-400">Order</p>{quote?.items.map((item) => <div key={item.sku + '-' + item.variantTitle} className="flex gap-3 py-2">
             <div className="relative h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-slate-50">{item.imageUrl ? <Image src={item.imageUrl} alt={item.name} fill sizes="64px" className="object-contain p-1" /> : <div className="flex h-full items-center justify-center text-[9px] font-bold text-slate-400">No image</div>}</div>
             <div className="min-w-0 flex-1"><p className="break-words text-sm font-bold">{item.name}</p><p className="mt-1 text-xs text-slate-500">{item.color ? 'Color: ' + item.color : item.variantTitle ? 'Variant: ' + item.variantTitle : 'Selected variant'}</p><p className="mt-1 text-xs text-slate-500">Qty: {item.quantity}</p></div>

@@ -35,6 +35,14 @@ export function getDeliveryZoneForDivision(division: string): 'dhaka' | 'outside
   return normalized === 'dhaka' || normalized === 'ঢাকা' ? 'dhaka' : 'outside_dhaka'
 }
 
+/** Use a selected division when available; otherwise infer Dhaka only when the full address explicitly names it. */
+export function getDeliveryZoneForAddress(division: string | null | undefined, address = ''): 'dhaka' | 'outside_dhaka' {
+  if (division?.trim()) return getDeliveryZoneForDivision(division)
+  const normalizedAddress = normalizeAddressPart(address)
+  const explicitlyDhaka = normalizedAddress.includes('ঢাকা') || /(^|[^a-z0-9])dhaka([^a-z0-9]|$)/.test(normalizedAddress)
+  return explicitlyDhaka ? 'dhaka' : 'outside_dhaka'
+}
+
 /**
  * Legacy order/courier records still require separate district and area values.
  * When checkout collects one complete address instead, infer only values that

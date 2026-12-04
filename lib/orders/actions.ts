@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { after } from 'next/server'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { normalizePhone } from '@/lib/orders/phone'
-import { getDeliveryZoneForDivision, resolveDeliveryFieldsFromAddress } from '@/lib/orders/locations'
+import { getDeliveryZoneForAddress, resolveDeliveryFieldsFromAddress } from '@/lib/orders/locations'
 import { buildDeliveryZonesQuote } from '@/lib/orders/delivery-quote'
 import { queueOrderConfirmationEmails } from '@/lib/email/service'
 import { markCheckoutSession, recordCommerceEvent, recordPurchaseOnce } from '@/lib/analytics/events'
@@ -51,10 +51,10 @@ function numeric(value: unknown) {
   return Number.isFinite(parsed) ? parsed : null
 }
 
-function deliveryForDivision(division: string, settings: SettingsRow[]) {
+function deliveryForDivision(division: string | null | undefined, settings: SettingsRow[], address = '') {
   const config = settings.find((setting) => setting.key === 'delivery_charges')?.value
   const delivery = (config && typeof config === 'object' ? config : {}) as Record<string, unknown>
-  const deliveryZone = getDeliveryZoneForDivision(division)
+  const deliveryZone = getDeliveryZoneForAddress(division, address)
   const deliveryCharge = numeric(delivery[deliveryZone])
   if (deliveryCharge === null || deliveryCharge < 0) throw new Error('Delivery configuration is unavailable.')
   return { deliveryZone, deliveryCharge }
@@ -109,11 +109,11 @@ async function loadVariantQuoteContext(selection: { productId: string; variantId
   }
 }
 
-function quoteFromContext(context: VariantQuoteContext, division: string): Quote {
+function quoteFromContext(context: VariantQuoteContext, division: string | null | undefined, address = ''): Quote {
   const { variant } = context
   const product = variant.product
   if (!product) throw new Error('This product is no longer available.')
-  const { deliveryZone, deliveryCharge } = deliveryForDivision(division, context.settings)
+  const { deliveryZone, deliveryCharge } = deliveryForDivision(division, context.settings, address)
   return {
     productName: product.name,
     variantTitle: variant.variant_title,
@@ -133,8 +133,8 @@ function quoteFromContext(context: VariantQuoteContext, division: string): Quote
   }
 }
 
-async function loadVariantQuote(selection: { productId: string; variantId: string; quantity: number }, division: string): Promise<Quote> {
-  return quoteFromContext(await loadVariantQuoteContext(selection), division)
+async function loadVariantQuote(selection: { productId: string; variantId: string; quantity: number }, division: string | null | undefined, address = ''): Promise<Quote> {
+  return quoteFromContext(await loadVariantQuoteContext(selection), division, address)
 }
 
 export async function quoteDeliveryZones(input: unknown): Promise<ActionResult<DeliveryZonesQuote>> {
@@ -281,7 +281,7 @@ export async function quoteGuestCodOrder(input: unknown): Promise<ActionResult<Q
   const parsed = orderQuoteInputSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'Please correct the highlighted details.', fieldErrors: fieldErrors(parsed.error) }
   try {
-    const quote = await loadVariantQuote(parsed.data, parsed.data.division)
+    const quote = await loadVariantQuote(parsed.data, parsed.data.division, parsed.data.address ?? '')
     if (!quote.available) return { ok: false, message: 'The selected quantity is no longer available. Please adjust your order and try again.' }
     void recordCommerceEvent({ eventId: `quote:${crypto.randomUUID()}`, eventName: 'CHECKOUT_QUOTED', metadata: { source: 'QUICK_ORDER', product_id: parsed.data.productId, variant_id: parsed.data.variantId, quantity: parsed.data.quantity, value: quote.grandTotal, delivery_charge: quote.deliveryCharge } }).catch(() => undefined)
     return { ok: true, data: quote }
@@ -326,9 +326,9 @@ export async function saveGuestOrderDraft(input: unknown): Promise<{ ok: boolean
     postal_code: value.postalCode || null,
     notes: value.notes || null,
   }
-  if (value.division) {
+  if (value.division || value.address) {
     try {
-      const quote = await loadVariantQuote({ productId: value.productId, variantId: value.variantId, quantity: value.quantity }, value.division)
+      const quote = await loadVariantQuote({ productId: value.productId, variantId: value.variantId, quantity: value.quantity }, value.division, value.address)
       quoteSnapshot = { ...quoteSnapshot, product_name: quote.productName, variant_title: quote.variantTitle, sku: quote.sku, unit_price: quote.unitPrice, subtotal: quote.subtotal, delivery_charge: quote.deliveryCharge, grand_total: quote.grandTotal, delivery_zone: quote.deliveryZone }
     } catch {
       // A partial draft remains recoverable even while the quote is incomplete.
@@ -342,9 +342,11 @@ export async function createGuestCodOrder(input: unknown): Promise<ActionResult<
   const parsed = guestOrderInputSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'Please correct the highlighted details.', fieldErrors: fieldErrors(parsed.error) }
 
-  const inferredLocation = resolveDeliveryFieldsFromAddress(parsed.data.division, parsed.data.address)
+  const division = parsed.data.division?.trim() ?? ''
+  const inferredLocation = resolveDeliveryFieldsFromAddress(division, parsed.data.address)
   const payload: GuestOrderInput = {
     ...parsed.data,
+    division,
     phone: normalizePhone(parsed.data.phone),
     email: parsed.data.email || '',
     district: parsed.data.district?.trim() || inferredLocation.district,
@@ -352,7 +354,7 @@ export async function createGuestCodOrder(input: unknown): Promise<ActionResult<
   }
   try {
     // This preflight makes unavailable-state feedback clearer; the database function performs the final locked revalidation.
-    const quote = await loadVariantQuote(payload, payload.division)
+    const quote = await loadVariantQuote(payload, payload.division, payload.address)
     if (!quote.available) return { ok: false, message: 'The selected quantity is no longer available. Please adjust your order and try again.' }
 
     const risk = await assessCustomerRisk({ phone: payload.phone })
@@ -367,7 +369,7 @@ export async function createGuestCodOrder(input: unknown): Promise<ActionResult<
       p_customer_name: payload.fullName,
       p_customer_phone: payload.phone,
       p_customer_email: payload.email || null,
-      p_division: payload.division,
+      p_division: payload.division || null,
       p_district: payload.district,
       p_area: payload.area,
       p_address: payload.address,
@@ -406,9 +408,11 @@ type AdvancePaymentResult = { paymentRequired: true; orderId: string; orderNumbe
 export async function createGuestOrderWithRisk(input: unknown): Promise<ActionResult<OrderSuccessSummary | AdvancePaymentResult>> {
   const parsed = guestOrderInputSchema.safeParse(input)
   if (!parsed.success) return { ok: false, message: 'Please correct the highlighted details.', fieldErrors: fieldErrors(parsed.error) }
-  const inferredLocation = resolveDeliveryFieldsFromAddress(parsed.data.division, parsed.data.address)
+  const division = parsed.data.division?.trim() ?? ''
+  const inferredLocation = resolveDeliveryFieldsFromAddress(division, parsed.data.address)
   const payload: GuestOrderInput = {
     ...parsed.data,
+    division,
     phone: normalizePhone(parsed.data.phone),
     email: parsed.data.email || '',
     district: parsed.data.district?.trim() || inferredLocation.district,
@@ -418,7 +422,7 @@ export async function createGuestOrderWithRisk(input: unknown): Promise<ActionRe
   try {
     // Run the two independent preflight checks together; the database RPC remains the final authoritative check.
     const [quote, risk] = await Promise.all([
-      loadVariantQuote(payload, payload.division),
+      loadVariantQuote(payload, payload.division, payload.address),
       assessCustomerRisk({ phone: payload.phone }),
     ])
     if (!quote.available) return { ok: false, message: 'The selected quantity is no longer available. Please adjust your order and try again.' }
@@ -436,7 +440,7 @@ export async function createGuestOrderWithRisk(input: unknown): Promise<ActionRe
         p_customer_name: payload.fullName,
         p_customer_phone: payload.phone,
         p_customer_email: payload.email || null,
-        p_division: payload.division,
+        p_division: payload.division || null,
         p_district: payload.district,
         p_area: payload.area,
         p_address: payload.address,
@@ -473,7 +477,7 @@ export async function createGuestOrderWithRisk(input: unknown): Promise<ActionRe
       p_customer_name: payload.fullName,
       p_customer_phone: payload.phone,
       p_customer_email: payload.email || null,
-      p_division: payload.division,
+      p_division: payload.division || null,
       p_district: payload.district,
       p_area: payload.area,
       p_address: payload.address,
