@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { isValidBangladeshMobile, normalizePhone } from '@/lib/orders/phone'
 
 const optionalText = z.string().trim().max(500).optional().or(z.literal(''))
+export const optionalDivisionSchema = z.union([z.string().trim().max(80), z.literal(''), z.null()]).optional()
 
 export const orderSelectionSchema = z.object({
   productId: z.string().uuid('Please select a valid product.'),
@@ -16,7 +17,7 @@ export const customerDetailsSchema = z.object({
 })
 
 export const deliveryDetailsSchema = z.object({
-  division: z.string().trim().min(2, 'Select your division.').max(80),
+  division: optionalDivisionSchema,
   // These legacy fields are optional in the customer form; the server derives
   // them from the full address when the existing COD RPC requires them.
   district: z.string().trim().min(2, 'Enter your district.').max(80).optional().or(z.literal('')),
@@ -32,7 +33,8 @@ export const guestOrderInputSchema = orderSelectionSchema
   .extend({ checkoutRequestId: z.string().uuid('Unable to verify this checkout request. Please try again.'), checkoutSource: z.enum(['QUICK_ORDER', 'LANDING_PAGE']).optional().default('QUICK_ORDER'), analyticsConsent: z.boolean().optional().default(false), marketingConsent: z.boolean().optional().default(false), expectedGrandTotal: z.number().finite().nonnegative().optional() })
 
 export const orderQuoteInputSchema = orderSelectionSchema.merge(z.object({
-  division: z.string().trim().min(2, 'Select your division.').max(80),
+  division: optionalDivisionSchema,
+  address: z.string().trim().max(500).optional().or(z.literal('')),
 }))
 
 export const trackingLookupSchema = z.object({

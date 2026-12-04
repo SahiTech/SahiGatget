@@ -4,6 +4,7 @@ import { z } from 'zod'
 import { createAdminClient } from '@/lib/supabase/admin'
 import { loadOrderSuccessById } from '@/lib/orders/actions'
 import { normalizePhone } from '@/lib/orders/phone'
+import { optionalDivisionSchema } from '@/lib/orders/schema'
 import { getCart } from './cart'
 import { quoteCartCheckout } from './checkout'
 import { assessCustomerRisk } from '@/lib/risk/service'
@@ -15,9 +16,9 @@ const cartOrderSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   phone: z.string().trim().regex(/^(?:\+?88)?01[3-9]\d{8}$/),
   email: z.union([z.literal(''), z.string().trim().email()]).optional(),
-  division: z.string().trim().min(2).max(80),
-  district: z.string().trim().min(2).max(80),
-  area: z.string().trim().min(2).max(100),
+  division: optionalDivisionSchema,
+  district: z.string().trim().max(80).optional().or(z.literal('')),
+  area: z.string().trim().max(100).optional().or(z.literal('')),
   address: z.string().trim().min(8).max(500),
   postalCode: z.string().trim().max(20).optional(),
   notes: z.string().trim().max(500).optional(),
@@ -35,9 +36,9 @@ export async function saveCartCheckoutDraft(input: unknown) {
 }
 
 export async function quoteCartOrder(input: unknown) {
-  const parsed = cartOrderSchema.pick({ checkoutRequestId: true, phone: true, division: true }).safeParse(input)
-  if (!parsed.success) return { ok: false as const, message: 'Please enter a valid mobile number and division to calculate your secure quote.' }
-  return quoteCartCheckout({ checkoutRequestId: parsed.data.checkoutRequestId, phone: normalizePhone(parsed.data.phone), division: parsed.data.division, source: 'CART' })
+  const parsed = cartOrderSchema.pick({ checkoutRequestId: true, phone: true, division: true, address: true }).safeParse(input)
+  if (!parsed.success) return { ok: false as const, message: 'Please enter a valid mobile number and complete delivery address to calculate your secure quote.' }
+  return quoteCartCheckout({ checkoutRequestId: parsed.data.checkoutRequestId, phone: normalizePhone(parsed.data.phone), division: parsed.data.division, address: parsed.data.address, source: 'CART' })
 }
 
 export async function createCartOrder(input: unknown) {
@@ -50,7 +51,7 @@ export async function createCartOrder(input: unknown) {
   const paymentRequirement = paymentRequirementForRiskAction(risk.action)
   if (paymentRequirement === 'MANUAL_REVIEW') return { ok: false as const, message: 'We need to verify a few details before accepting this order. Please contact support for help.' }
 
-  const quote = await quoteCartCheckout({ checkoutRequestId: parsed.data.checkoutRequestId, phone: normalizedPhone, division: parsed.data.division, source: 'CART' })
+  const quote = await quoteCartCheckout({ checkoutRequestId: parsed.data.checkoutRequestId, phone: normalizedPhone, division: parsed.data.division, address: parsed.data.address, source: 'CART' })
   if (!quote.ok) return quote
   const db = createAdminClient()
   const rpcName = paymentRequirement === 'COD' ? 'create_guest_cod_cart_order' : 'create_guest_advance_cart_order'
@@ -60,9 +61,9 @@ export async function createCartOrder(input: unknown) {
     p_customer_name: parsed.data.fullName,
     p_customer_phone: normalizedPhone,
     p_customer_email: parsed.data.email || '',
-    p_division: parsed.data.division,
-    p_district: parsed.data.district,
-    p_area: parsed.data.area,
+    p_division: parsed.data.division?.trim() || null,
+    p_district: parsed.data.district?.trim() || 'ঠিকানায় উল্লেখিত',
+    p_area: parsed.data.area?.trim() || 'ঠিকানায় উল্লেখিত',
     p_address: parsed.data.address,
     p_postal_code: parsed.data.postalCode || '',
     p_notes: parsed.data.notes || '',

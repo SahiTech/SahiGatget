@@ -10,6 +10,8 @@ import { isValidBangladeshMobile, normalizePhone } from '@/lib/orders/phone'
 import { getStorefrontSettings } from '@/lib/services/storefront'
 import { getCart } from '@/lib/commerce/cart'
 import { createGuestOrderWithRisk } from '@/lib/orders/actions'
+import { optionalDivisionSchema } from '@/lib/orders/schema'
+import { getDeliveryZoneForAddress } from '@/lib/orders/locations'
 
 const draftSchema = z.object({
   checkoutRequestId: z.string().uuid(),
@@ -21,7 +23,7 @@ const draftSchema = z.object({
   fullName: z.string().trim().max(120).optional(),
   phone: z.string().trim().max(32).optional(),
   email: z.string().trim().email().max(254).optional().or(z.literal('')),
-  division: z.string().trim().max(80).optional(),
+  division: optionalDivisionSchema,
   district: z.string().trim().max(80).optional(),
   area: z.string().trim().max(100).optional(),
   address: z.string().trim().max(500).optional(),
@@ -34,7 +36,7 @@ function safeEqualHex(a: string, b: string) {
   const left = Buffer.from(a, 'hex'); const right = Buffer.from(b, 'hex')
   return left.length === right.length && timingSafeEqual(left, right)
 }
-function cleanText(value: string | undefined, max: number) { return value?.trim().slice(0, max) || null }
+function cleanText(value: string | null | undefined, max: number) { return value?.trim().slice(0, max) || null }
 
 async function authoritativeItems(db: ReturnType<typeof createAdminClient>, input: z.infer<typeof draftSchema>) {
   const cart = input.source === 'CART' ? await getCart() : null
@@ -84,8 +86,9 @@ export async function saveCheckoutRecoveryDraft(raw: unknown) {
       area: cleanText(input.area, 100), address: cleanText(input.address, 500),
     }
     const consentAt = input.recoveryConsent ? (existing?.recovery_consent_at ?? now) : existing?.recovery_consent_at ?? null
-    const settings = input.division ? await getStorefrontSettings() : null
-    const deliveryZone = input.division ? (input.division.toLowerCase() === 'dhaka' ? 'dhaka' : 'outside_dhaka') : null
+    const hasDeliveryAddress = Boolean(input.address?.trim())
+    const deliveryZone = hasDeliveryAddress ? getDeliveryZoneForAddress(input.division, input.address ?? '') : null
+    const settings = deliveryZone ? await getStorefrontSettings() : null
     const deliveryCharge = settings && deliveryZone
       ? Number(deliveryZone === 'dhaka' ? settings.delivery.dhakaCharge : settings.delivery.outsideDhakaCharge)
       : null
@@ -229,9 +232,9 @@ const convertSchema = z.object({
   fullName: z.string().trim().min(2).max(120),
   phone: z.string().trim().min(8).max(32),
   email: z.string().trim().email().max(254).optional().or(z.literal('')),
-  division: z.string().trim().min(1).max(80),
-  district: z.string().trim().min(1).max(80),
-  area: z.string().trim().min(1).max(100),
+  division: optionalDivisionSchema,
+  district: z.string().trim().max(80).optional().or(z.literal('')),
+  area: z.string().trim().max(100).optional().or(z.literal('')),
   address: z.string().trim().min(3).max(500),
   postalCode: z.string().trim().max(20).optional(),
   notes: z.string().trim().max(500).optional(),
@@ -302,9 +305,9 @@ export async function createOrderFromIncompleteCheckout(raw: unknown) {
     fullName: input.fullName.trim(),
     phone,
     email: input.email?.trim() || '',
-    division: input.division.trim(),
-    district: input.district.trim(),
-    area: input.area.trim(),
+    division: input.division?.trim() ?? '',
+    district: input.district?.trim() ?? '',
+    area: input.area?.trim() ?? '',
     address: input.address.trim(),
     postalCode: input.postalCode?.trim() || '',
     notes,

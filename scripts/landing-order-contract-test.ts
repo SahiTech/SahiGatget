@@ -4,7 +4,9 @@ import { resolve } from 'node:path'
 import test from 'node:test'
 
 import { buildDeliveryZonesQuote } from '@/lib/orders/delivery-quote'
-import { ADDRESS_LOCATION_FALLBACK, getDeliveryZoneForDivision, resolveDeliveryFieldsFromAddress } from '@/lib/orders/locations'
+import { ENABLE_DIVISION_FIELD } from '@/config/features'
+import { ADDRESS_LOCATION_FALLBACK, getDeliveryZoneForAddress, getDeliveryZoneForDivision, resolveDeliveryFieldsFromAddress } from '@/lib/orders/locations'
+import { guestOrderInputSchema } from '@/lib/orders/schema'
 import { isValidBangladeshMobile, normalizePhone } from '@/lib/orders/phone'
 import type { Quote } from '@/lib/orders/schema'
 
@@ -25,6 +27,22 @@ test('resolves Bengali Dhaka spelling to the Dhaka delivery zone', () => {
   assert.equal(getDeliveryZoneForDivision(' ঢাকা '), 'dhaka')
   assert.equal(getDeliveryZoneForDivision('ঢাকা'), 'dhaka')
   assert.equal(getDeliveryZoneForDivision('Chattogram'), 'outside_dhaka')
+})
+
+test('division selector is centrally disabled and an address alone is enough to pass guest-order validation', () => {
+  assert.equal(ENABLE_DIVISION_FIELD, false)
+  const parsed = guestOrderInputSchema.safeParse({
+    productId: '00000000-0000-4000-8000-000000000001',
+    variantId: '00000000-0000-4000-8000-000000000002',
+    quantity: 1,
+    fullName: 'Test Customer',
+    phone: '01712345678',
+    address: 'House 10, Road 5, Mirpur, Dhaka',
+    checkoutRequestId: '00000000-0000-4000-8000-000000000003',
+  })
+  assert.equal(parsed.success, true)
+  assert.equal(getDeliveryZoneForAddress(null, 'House 10, Road 5, Mirpur, Dhaka'), 'dhaka')
+  assert.equal(getDeliveryZoneForAddress(undefined, 'House 10, Road 5, Sylhet'), 'outside_dhaka')
 })
 
 test('delivery zone quote output contains both server-provided charges and authoritative item totals', () => {
@@ -84,6 +102,7 @@ test('landing checkout keeps the dynamic WhatsApp action without redundant helpe
   assert.doesNotMatch(source, /এটি বিকল্প যোগাযোগের মাধ্যম; মূল অর্ডার ফর্ম আগের মতোই কাজ করবে।/)
   assert.match(source, /type="submit"/)
   assert.match(source, /createGuestOrderWithRisk/)
+  assert.match(source, /ENABLE_DIVISION_FIELD && <SearchSelect label="বিভাগ"/)
 })
 
 test('landing footer transition is compact and sticky-order clearance is reserved at the footer edge', () => {
@@ -119,7 +138,7 @@ test('derives legacy COD district and area from the free-form address without gu
 test('risk-aware guest order path infers legacy location fields before invoking the shared order pipeline', () => {
   const source = readFileSync(resolve(process.cwd(), 'lib/orders/actions.ts'), 'utf8')
   const riskAwareAction = source.slice(source.indexOf('export async function createGuestOrderWithRisk'))
-  assert.match(riskAwareAction, /resolveDeliveryFieldsFromAddress\(parsed\.data\.division, parsed\.data\.address\)/)
+  assert.match(riskAwareAction, /resolveDeliveryFieldsFromAddress\(division, parsed\.data\.address\)/)
   assert.match(riskAwareAction, /district: parsed\.data\.district\?\.trim\(\) \|\| inferredLocation\.district/)
   assert.match(riskAwareAction, /area: parsed\.data\.area\?\.trim\(\) \|\| inferredLocation\.area/)
 })
